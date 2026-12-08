@@ -289,11 +289,7 @@ func ReadImage(path string) ([]byte, error) {
 // WriteImage writes image as an embedded "Front Cover" at index 0 with auto-detected MIME type.
 // Set image to nil to clear the image at that index.
 func WriteImage(path string, image []byte) error {
-	mimeType := ""
-	if image != nil {
-		mimeType = detectImageMIME(image)
-	}
-	return WriteImageOptions(path, image, 0, "Front Cover", "Added by go-taglib", mimeType)
+	return WriteImageOptions(path, image, 0, "Front Cover", "Added by go-taglib", "")
 }
 
 // ReadImageOptions reads the embedded image at the specified index from path.
@@ -321,8 +317,12 @@ func ReadImageOptions(path string, index int) ([]byte, error) {
 
 // WriteImageOptions writes an image with custom metadata.
 // Index specifies which image slot to write to (0 = first image).
-// Set image to nil to clear the image at that index.
+// Set image to nil to clear the image at that index. An empty mimeType is auto-detected.
 func WriteImageOptions(path string, image []byte, index int, imageType, description, mimeType string) error {
+	if mimeType == "" && image != nil {
+		mimeType = detectImageMIME(image)
+	}
+
 	var err error
 	path, err = filepath.Abs(path)
 	if err != nil {

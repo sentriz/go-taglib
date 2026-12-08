@@ -355,6 +355,10 @@ func TestWriteImage(t *testing.T) {
 	if b.Dx() != 700 || b.Dy() != 700 {
 		t.Fatalf("bad image dimensions: %d, %d != 700, 700", b.Dx(), b.Dy())
 	}
+
+	properties, err := taglib.ReadProperties(path)
+	nilErr(t, err)
+	eq(t, properties.Images[0].MIMEType, "image/png")
 }
 
 func TestClearImage(t *testing.T) {
