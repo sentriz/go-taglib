@@ -284,7 +284,8 @@ func TestPropertiesFormat(t *testing.T) {
 		{"eg.m4a", egM4a, "mp4", "aac", 0},
 		{"eg-alac.m4a", egALACM4a, "mp4", "alac", 16},
 		{"eg.wma", egWMA, "asf", "wma2", 0},
-		{"eg.mp3", egMP3, "mpeg", "", 0},
+		{"eg.mp3", egMP3, "mpeg", "mp3", 0},
+		{"eg.mp2", egMP2, "mpeg", "mp2", 0},
 		{"eg.aac", egAAC, "aac", "", 0},
 		{"eg.oga", egOGA, "ogg", "flac", 16},
 	}
@@ -483,6 +484,8 @@ var (
 	egFLAC []byte
 	//go:embed testdata/eg.mp3
 	egMP3 []byte
+	//go:embed testdata/eg.mp2
+	egMP2 []byte
 	//go:embed testdata/eg.m4a
 	egM4a []byte
 	//go:embed testdata/eg-alac.m4a

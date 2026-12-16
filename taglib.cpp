@@ -180,7 +180,17 @@ static void extract_format_codec_depth(const TagLib::File *file,
   if (auto p = dynamic_cast<const Shorten::Properties *>(ap))   { *format = to_char_array("shorten"); *bitsPerSample = p->bitsPerSample(); return; }
 
   // monolithic lossy: no fixed bit depth
-  if (auto p = dynamic_cast<const MPEG::Properties *>(ap)) { *format = to_char_array(p->isADTS() ? "aac" : "mpeg"); return; }
+  if (auto p = dynamic_cast<const MPEG::Properties *>(ap)) {
+    if (p->isADTS()) { *format = to_char_array("aac"); return; }
+    *format = to_char_array("mpeg");
+    switch (p->layer()) {
+      case 1: *innerCodec = to_char_array("mp1"); break;
+      case 2: *innerCodec = to_char_array("mp2"); break;
+      case 3: *innerCodec = to_char_array("mp3"); break;
+      default: break;
+    }
+    return;
+  }
   if (dynamic_cast<const MPC::Properties *>(ap))  { *format = to_char_array("musepack"); return; }
   // anything else (tracker modules etc.) stays ""
 }
