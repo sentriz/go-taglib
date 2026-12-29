@@ -15,34 +15,135 @@ index 4c55852..b6bd0c1 100644
      else {
        debug("MP4: 64-bit atoms are not supported");
 diff --git a/taglib/mp4/mp4tag.cpp b/taglib/mp4/mp4tag.cpp
-index 6e09496..5d446e4 100644
+index 6e09496..11b839b 100644
 --- a/taglib/mp4/mp4tag.cpp
 +++ b/taglib/mp4/mp4tag.cpp
-@@ -106,6 +106,24 @@ MP4::Tag::save()
-   }
+@@ -107,14 +107,7 @@ MP4::Tag::save()
    data = renderAtom("ilst", data);
  
-+  // An offset in "stco" has 32 bits. Moved past them it would lead elsewhere,
-+  // and the sound would be lost.
-+  if(const MP4::Atom *moov = d->atoms->find("moov")) {
-+    constexpr long long maxOffset = 0xFFFFFFFFLL;
-+    constexpr long long maxPadding = 4096;
-+    for(const auto &atom : moov->findall("stco", true)) {
-+      d->file->seek(atom->offset() + 12);
-+      const ByteVector offsets = d->file->readBlock(atom->length() - 12);
-+      for(unsigned int pos = 4; pos + 4 <= offsets.size(); pos += 4) {
-+        const long long o = offsets.toUInt(pos);
-+        if(o > moov->offset() && o + data.size() + maxPadding > maxOffset) {
-+          debug("MP4: No room for the tags, chunk offsets would exceed 32 bits");
-+          return false;
-+        }
+   AtomList path = d->atoms->path("moov", "udta", "meta", "ilst");
+-  if(path.size() == 4) {
+-    saveExisting(data, path);
+-  }
+-  else {
+-    saveNew(data);
+-  }
+-
+-  return true;
++  return path.size() == 4 ? saveExisting(data, path) : saveNew(data);
+ }
+ 
+ bool
+@@ -123,11 +116,7 @@ MP4::Tag::strip()
+   d->items.clear();
+ 
+   AtomList path = d->atoms->path("moov", "udta", "meta", "ilst");
+-  if(path.size() == 4) {
+-    saveExisting(ByteVector(), path);
+-  }
+-
+-  return true;
++  return path.size() != 4 || saveExisting(ByteVector(), path);
+ }
+ 
+ void
+@@ -158,6 +147,30 @@ MP4::Tag::updateParents(const AtomList &path, offset_t delta, int ignore)
+   }
+ }
+ 
++bool
++MP4::Tag::offsetsFit(offset_t delta, offset_t offset)
++{
++  // An offset in "stco" has 32 bits. Moved past them it would wrap around, and
++  // the sound would be lost.
++  constexpr offset_t maxOffset = 0xFFFFFFFFLL;
++  const MP4::Atom *moov = d->atoms->find("moov");
++  if(delta <= 0 || !moov)
++    return true;
++
++  for(const auto &atom : moov->findall("stco", true)) {
++    d->file->seek(atom->offset() + 16);
++    const ByteVector data = d->file->readBlock(atom->length() - 16);
++    for(unsigned int pos = 0; pos + 4 <= data.size(); pos += 4) {
++      const auto o = static_cast<offset_t>(data.toUInt(pos));
++      if(o > offset && o + delta > maxOffset) {
++        debug("MP4: Tags would push the sound past 4 GiB");
++        return false;
 +      }
 +    }
 +  }
++  return true;
++}
 +
-   AtomList path = d->atoms->path("moov", "udta", "meta", "ilst");
-   if(path.size() == 4) {
-     saveExisting(data, path);
+ void
+ MP4::Tag::updateOffsets(offset_t delta, offset_t offset)
+ {
+@@ -224,7 +237,7 @@ MP4::Tag::updateOffsets(offset_t delta, offset_t offset)
+   }
+ }
+ 
+-void
++bool
+ MP4::Tag::saveNew(ByteVector data)
+ {
+   data = renderAtom("meta", ByteVector(4, '\0') +
+@@ -239,6 +252,9 @@ MP4::Tag::saveNew(ByteVector data)
+   }
+ 
+   offset_t offset = path.back()->offset() + 8;
++  if(!offsetsFit(data.size(), offset))
++    return false;
++
+   d->file->insert(data, offset, 0);
+ 
+   updateParents(path, data.size());
+@@ -248,9 +264,10 @@ MP4::Tag::saveNew(ByteVector data)
+ 
+   d->file->seek(offset);
+   path.back()->prependChild(new Atom(d->file));
++  return true;
+ }
+ 
+-void
++bool
+ MP4::Tag::saveExisting(ByteVector data, const AtomList &path)
+ {
+   auto it = path.end();
+@@ -289,6 +306,9 @@ MP4::Tag::saveExisting(ByteVector data, const AtomList &path)
+       delta = 0;
+     }
+ 
++    if(!offsetsFit(delta, offset))
++      return false;
++
+     d->file->insert(data, offset, length);
+ 
+     if(delta) {
+@@ -310,6 +330,7 @@ MP4::Tag::saveExisting(ByteVector data, const AtomList &path)
+       }
+     }
+   }
++  return true;
+ }
+ 
+ String
+diff --git a/taglib/mp4/mp4tag.h b/taglib/mp4/mp4tag.h
+index bae7d23..68d845e 100644
+--- a/taglib/mp4/mp4tag.h
++++ b/taglib/mp4/mp4tag.h
+@@ -122,9 +122,10 @@ namespace TagLib {
+ 
+         void updateParents(const AtomList &path, offset_t delta, int ignore = 0);
+         void updateOffsets(offset_t delta, offset_t offset);
++        bool offsetsFit(offset_t delta, offset_t offset);
+ 
+-        void saveNew(ByteVector data);
+-        void saveExisting(ByteVector data, const AtomList &path);
++        bool saveNew(ByteVector data);
++        bool saveExisting(ByteVector data, const AtomList &path);
+ 
+         void addItem(const String &name, const Item &value);
+ 
 diff --git a/taglib/mpeg/mpegfile.cpp b/taglib/mpeg/mpegfile.cpp
 index 0128250..44da580 100644
 --- a/taglib/mpeg/mpegfile.cpp
@@ -56,10 +157,57 @@ index 0128250..44da580 100644
  
    while(true) {
      seek(position);
+diff --git a/taglib/riff/aiff/aifffile.cpp b/taglib/riff/aiff/aifffile.cpp
+index 25e8f85..a1f57d5 100644
+--- a/taglib/riff/aiff/aifffile.cpp
++++ b/taglib/riff/aiff/aifffile.cpp
+@@ -127,6 +127,12 @@ bool RIFF::AIFF::File::save(ID3v2::Version version)
+     return false;
+   }
+ 
++  // The size of the whole has 32 bits.
++  if(length() + static_cast<offset_t>(d->tag->render(version).size()) + 32 > 0xFFFFFFFFLL) {
++    debug("RIFF::AIFF::File::save() -- No room for tags below 4 GiB.");
++    return false;
++  }
++
+   if(d->hasID3v2) {
+     removeChunk("ID3 ");
+     removeChunk("id3 ");
+diff --git a/taglib/riff/wav/wavfile.cpp b/taglib/riff/wav/wavfile.cpp
+index 8c7cdb8..c3d90bd 100644
+--- a/taglib/riff/wav/wavfile.cpp
++++ b/taglib/riff/wav/wavfile.cpp
+@@ -157,6 +157,12 @@ bool RIFF::WAV::File::save(TagTypes tags, StripTags strip, ID3v2::Version versio
+     return false;
+   }
+ 
++  // The size of the whole has 32 bits.
++  if(length() + static_cast<offset_t>(ID3v2Tag()->render(version).size()) + InfoTag()->render().size() + 32 > 0xFFFFFFFFLL) {
++    debug("RIFF::WAV::File::save() -- No room for tags below 4 GiB.");
++    return false;
++  }
++
+   if(strip == StripOthers)
+     File::strip(static_cast<TagTypes>(AllTags & ~tags));
+ 
 diff --git a/taglib/toolkit/tfilestream.cpp b/taglib/toolkit/tfilestream.cpp
-index 9ace7c8..eed9bc5 100644
+index 9ace7c8..42fc59d 100644
 --- a/taglib/toolkit/tfilestream.cpp
 +++ b/taglib/toolkit/tfilestream.cpp
+@@ -217,9 +217,9 @@ ByteVector FileStream::readBlock(size_t length)
+     return ByteVector();
+ 
+   if(length > bufferSize()) {
+-    if(const auto streamLength = static_cast<size_t>(FileStream::length());
+-       length > streamLength) {
+-      length = streamLength;
++    if(const offset_t streamLength = FileStream::length();
++       static_cast<offset_t>(length) > streamLength) {
++      length = static_cast<size_t>(streamLength);
+     }
+   }
+ 
 @@ -413,7 +413,7 @@ void FileStream::seek(offset_t offset, Position p)
      return;
    }
