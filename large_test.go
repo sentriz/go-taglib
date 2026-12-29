@@ -1,39 +1,117 @@
 package taglib_test
 
 import (
+	"bytes"
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"go.senan.xyz/taglib"
 )
 
-// long is 32 bits wide in wasm32: a file of 2 GiB must be read all the same.
+const maxOffset = 1<<32 - 1 // of a chunk in "stco"
+
+// long has 32 bits in wasm32: files of 2 GiB and more must be read and written
+// all the same.
 func TestLargeFile(t *testing.T) {
-	src, err := os.ReadFile("testdata/eg.m4a")
+	boxes := boxesOf(t, "testdata/eg.m4a")
+	for _, size := range []int64{1<<31 - 1, 1 << 31, 3 << 30, 5 << 30} {
+		// The sound before "moov", as ffmpeg writes it, and after.
+		checkLarge(t, size, sparse(t, boxes["ftyp"], boxes["mdat"], hole(size), boxes["moov"]))
+		checkLarge(t, size, sparse(t, boxes["ftyp"], boxes["mdat"], boxes["moov"], hole(size)))
+	}
+}
+
+func checkLarge(t *testing.T, size int64, path string) {
+	t.Helper()
+	if err := taglib.WriteTags(path, map[string][]string{taglib.Title: {"Fog"}}, 0); err != nil {
+		t.Errorf("%d: write: %v", size, err)
+	}
+	tags, err := taglib.ReadTags(path)
+	if err != nil || len(tags[taglib.Title]) != 1 || tags[taglib.Title][0] != "Fog" {
+		t.Errorf("%d: tags %v, %v", size, tags, err)
+	}
+	if p, err := taglib.ReadProperties(path); err != nil || p.Length == 0 {
+		t.Errorf("%d: length %v, %v", size, p.Length, err)
+	}
+	os.Remove(path)
+}
+
+// Tags that would push a chunk past what "stco" can say are refused: the offset
+// would wrap around and the sound be lost.
+func TestLargeChunkOffset(t *testing.T) {
+	boxes := boxesOf(t, "testdata/eg.m4a")
+	const room = 30_000
+	moov := bytes.Clone(boxes["moov"].([]byte))
+	stco := bytes.Index(moov, []byte("stco"))
+	binary.BigEndian.PutUint32(moov[stco+12:], maxOffset-room)
+
+	before := int64(len(boxes["ftyp"].([]byte)) + len(moov))
+	path := sparse(t, boxes["ftyp"], moov, hole(maxOffset-room-8-before), boxes["mdat"])
+	offset := func() uint32 {
+		file, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		head := make([]byte, 1<<20)
+		if _, err := file.Read(head); err != nil {
+			t.Fatal(err)
+		}
+		return binary.BigEndian.Uint32(head[bytes.Index(head, []byte("stco"))+12:])
+	}
+
+	if err := taglib.WriteTags(path, map[string][]string{taglib.Comment: {strings.Repeat("x", 2*room)}}, 0); err == nil {
+		t.Errorf("written, chunk at %d", offset())
+	}
+	if got := offset(); got != maxOffset-room {
+		t.Errorf("chunk at %d", got)
+	}
+}
+
+// hole is a "free" box of that size with a 64-bit length, written sparse.
+type hole int64
+
+func boxesOf(t *testing.T, path string) map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, size := range []int64{1<<31 - 1, 1 << 31, 3 << 30} {
-		path := filepath.Join(t.TempDir(), "large.m4a")
-		pad := binary.BigEndian.AppendUint32(nil, uint32(size-int64(len(src))))
-		if err := os.WriteFile(path, append(append(src[:len(src):len(src)], pad...), "free"...), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Truncate(path, size); err != nil {
-			t.Fatal(err)
-		}
-		if err := taglib.WriteTags(path, map[string][]string{taglib.Title: {"Fog"}}, 0); err != nil {
-			t.Errorf("%d: write: %v", size, err)
-		}
-		tags, err := taglib.ReadTags(path)
-		if err != nil || len(tags[taglib.Title]) != 1 || tags[taglib.Title][0] != "Fog" {
-			t.Errorf("%d: tags %v, %v", size, tags, err)
-		}
-		if p, err := taglib.ReadProperties(path); err != nil || p.Length == 0 {
-			t.Errorf("%d: length %v, %v", size, p.Length, err)
-		}
-		os.Remove(path)
+	boxes := map[string]any{}
+	for len(data) > 0 {
+		n := binary.BigEndian.Uint32(data)
+		boxes[string(data[4:8])] = data[:n]
+		data = data[n:]
 	}
+	return boxes
+}
+
+func sparse(t *testing.T, parts ...any) string {
+	t.Helper()
+	file, err := os.Create(filepath.Join(t.TempDir(), "large.m4a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	var at int64
+	for _, part := range parts {
+		data, _ := part.([]byte)
+		size := int64(len(data))
+		if gap, ok := part.(hole); ok {
+			size = int64(gap)
+			data = append([]byte{0, 0, 0, 1}, "free"...)
+			data = binary.BigEndian.AppendUint64(data, uint64(size))
+		}
+		if _, err := file.WriteAt(data, at); err != nil {
+			t.Fatal(err)
+		}
+		at += size
+	}
+	if err := file.Truncate(at); err != nil {
+		t.Fatal(err)
+	}
+	return file.Name()
 }

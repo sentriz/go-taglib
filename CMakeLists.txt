@@ -8,8 +8,6 @@ set(BUILD_SHARED_LIBS OFF)
 set(BUILD_TESTING OFF)
 set(utf8cpp_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/utf8-nothrow" CACHE PATH "" FORCE)
 
-add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-include${CMAKE_CURRENT_SOURCE_DIR}/large-file/stdio64.h>)
-
 add_subdirectory(
   taglib
 )

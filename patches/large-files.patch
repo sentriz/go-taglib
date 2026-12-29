@@ -1,0 +1,80 @@
+diff --git a/taglib/mp4/mp4atom.cpp b/taglib/mp4/mp4atom.cpp
+index 4c55852..b6bd0c1 100644
+--- a/taglib/mp4/mp4atom.cpp
++++ b/taglib/mp4/mp4atom.cpp
+@@ -75,9 +75,8 @@ MP4::Atom::Atom(File *file)
+   else if(d->length == 1) {
+     // The atom has a 64-bit length.
+     if(const long long longLength = file->readBlock(8).toLongLong();
+-       longLength <= LONG_MAX) {
+-      // The actual length fits in long. That's always the case if long is 64-bit.
+-      d->length = static_cast<long>(longLength);
++       longLength >= 0) {
++      d->length = longLength;
+     }
+     else {
+       debug("MP4: 64-bit atoms are not supported");
+diff --git a/taglib/mp4/mp4tag.cpp b/taglib/mp4/mp4tag.cpp
+index 6e09496..5d446e4 100644
+--- a/taglib/mp4/mp4tag.cpp
++++ b/taglib/mp4/mp4tag.cpp
+@@ -106,6 +106,24 @@ MP4::Tag::save()
+   }
+   data = renderAtom("ilst", data);
+ 
++  // An offset in "stco" has 32 bits. Moved past them it would lead elsewhere,
++  // and the sound would be lost.
++  if(const MP4::Atom *moov = d->atoms->find("moov")) {
++    constexpr long long maxOffset = 0xFFFFFFFFLL;
++    constexpr long long maxPadding = 4096;
++    for(const auto &atom : moov->findall("stco", true)) {
++      d->file->seek(atom->offset() + 12);
++      const ByteVector offsets = d->file->readBlock(atom->length() - 12);
++      for(unsigned int pos = 4; pos + 4 <= offsets.size(); pos += 4) {
++        const long long o = offsets.toUInt(pos);
++        if(o > moov->offset() && o + data.size() + maxPadding > maxOffset) {
++          debug("MP4: No room for the tags, chunk offsets would exceed 32 bits");
++          return false;
++        }
++      }
++    }
++  }
++
+   AtomList path = d->atoms->path("moov", "udta", "meta", "ilst");
+   if(path.size() == 4) {
+     saveExisting(data, path);
+diff --git a/taglib/mpeg/mpegfile.cpp b/taglib/mpeg/mpegfile.cpp
+index 0128250..44da580 100644
+--- a/taglib/mpeg/mpegfile.cpp
++++ b/taglib/mpeg/mpegfile.cpp
+@@ -533,7 +533,7 @@ offset_t MPEG::File::findID3v2(Properties::ReadStyle readStyle)
+ 
+   ByteVector frameSyncBytes(2, '\0');
+   ByteVector tagHeaderBytes(3, '\0');
+-  long position = 0;
++  offset_t position = 0;
+ 
+   while(true) {
+     seek(position);
+diff --git a/taglib/toolkit/tfilestream.cpp b/taglib/toolkit/tfilestream.cpp
+index 9ace7c8..eed9bc5 100644
+--- a/taglib/toolkit/tfilestream.cpp
++++ b/taglib/toolkit/tfilestream.cpp
+@@ -413,7 +413,7 @@ void FileStream::seek(offset_t offset, Position p)
+     return;
+   }
+ 
+-  fseek(d->file, offset, whence);
++  fseeko(d->file, offset, whence);
+ 
+ #endif
+ }
+@@ -447,7 +447,7 @@ offset_t FileStream::tell() const
+ 
+ #else
+ 
+-  return ftell(d->file);
++  return ftello(d->file);
+ 
+ #endif
+ }
